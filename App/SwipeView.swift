@@ -66,7 +66,7 @@ struct SwipeView: View {
             let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 20))
             let cardWidth = wide
                 ? min(geo.size.width / 2 - 32, geo.size.height - TrackCard.textHeight - 24)
-                : min(geo.size.width - 32, geo.size.height - TrackCard.textHeight - 190)
+                : min(geo.size.width - 32, geo.size.height - TrackCard.textHeight - 260)
 
             layout {
                 cards(cardWidth: min(max(cardWidth, 120), 560), screenWidth: geo.size.width)
@@ -74,6 +74,9 @@ struct SwipeView: View {
                     .zIndex(1)
                 VStack(spacing: 20) {
                     progress
+                    if let track = session.current {
+                        SeekBar(track: track, player: player).id(track.id)
+                    }
                     controls(width: geo.size.width)
                     Text("Denne sangen kan ikke spilles av akkurat nå.")
                         .font(.footnote)
@@ -179,6 +182,58 @@ struct SwipeView: View {
         } else if let track = session.current {
             player.play(track, from: previewStart)
         }
+    }
+}
+
+private struct SeekBar: View {
+    let track: Track
+    @ObservedObject var player: PreviewPlayer
+    @State private var target: Double?
+
+    private var duration: Double { track.item.playbackDuration }
+
+    var body: some View {
+        if duration > 0 {
+            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                let time = min(target ?? player.currentTime, duration)
+                VStack(spacing: 2) {
+                    Slider(
+                        value: Binding(get: { time }, set: { target = $0 }),
+                        in: 0...duration
+                    ) { editing in
+                        if !editing, let chosen = target {
+                            // Litt margin, så sangen ikke hopper rett til slutten.
+                            player.seek(track, to: min(chosen, max(duration - 1, 0)))
+                            release(chosen)
+                        }
+                    }
+                    .accessibilityLabel("Spol i sangen")
+                    .accessibilityValue(Self.format(time))
+                    HStack {
+                        Text(Self.format(time))
+                        Spacer()
+                        Text(Self.format(duration))
+                    }
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                }
+            }
+            .disabled(player.failed)
+        }
+    }
+
+    /// Holder på valgt sted et øyeblikk, så spaken ikke hopper tilbake før spilleren har spolt.
+    private func release(_ chosen: Double) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(600))
+            if target == chosen { target = nil }
+        }
+    }
+
+    private static func format(_ seconds: Double) -> String {
+        let whole = Int(seconds)
+        return String(format: "%d:%02d", whole / 60, whole % 60)
     }
 }
 

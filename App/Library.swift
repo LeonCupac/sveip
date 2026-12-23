@@ -24,12 +24,62 @@ struct PlaylistInfo: Identifiable, Hashable {
     let id: MPMediaEntityPersistentID
     let name: String
     let items: [MPMediaItem]
+    /// Smarte lister og Genius-lister, der Musikk selv velger sangene.
+    var isAutomatic = false
 
     static func == (a: PlaylistInfo, b: PlaylistInfo) -> Bool { a.id == b.id }
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
+/// Hvilke andre spillelister en sang ligger i.
+struct Memberships {
+    struct Lists {
+        var manual: [String] = []
+        var automatic: [String] = []
+    }
+
+    private var byKey: [String: Lists] = [:]
+
+    init(playlists: [PlaylistInfo]) {
+        for playlist in playlists {
+            for key in Set(playlist.items.flatMap(Self.keys)) {
+                if playlist.isAutomatic {
+                    byKey[key, default: Lists()].automatic.append(playlist.name)
+                } else {
+                    byKey[key, default: Lists()].manual.append(playlist.name)
+                }
+            }
+        }
+    }
+
+    func lists(for item: MPMediaItem) -> Lists {
+        let found = Self.keys(item).compactMap { byKey[$0] }
+        return Lists(
+            manual: Self.unique(found.flatMap(\.manual)),
+            automatic: Self.unique(found.flatMap(\.automatic))
+        )
+    }
+
+    /// Samme sang kan ha ulik id i biblioteket, så id-en i Apple Music sjekkes også.
+    static func keys(_ item: MPMediaItem) -> [String] {
+        let store = item.playbackStoreID
+        let library = "lib-\(item.persistentID)"
+        return store.isEmpty || store == "0" ? [library] : [library, "store-\(store)"]
+    }
+
+    private static func unique(_ names: [String]) -> [String] {
+        Set(names).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+}
+
 enum Library {
+    static func memberships(excluding id: MPMediaEntityPersistentID) async -> Memberships {
+        let playlists = await loadPlaylists()
+        return await Task.detached(priority: .userInitiated) {
+            Memberships(playlists: playlists.filter { $0.id != id })
+        }.value
+    }
+
     static func requestAccess() async -> MPMediaLibraryAuthorizationStatus {
         await withCheckedContinuation { continuation in
             MPMediaLibrary.requestAuthorization { continuation.resume(returning: $0) }
@@ -42,7 +92,14 @@ enum Library {
             let playlists = (query.collections ?? []).compactMap { $0 as? MPMediaPlaylist }
             return playlists
                 .filter { ($0.value(forProperty: "isFolder") as? Bool) != true }
-                .map { PlaylistInfo(id: $0.persistentID, name: $0.name ?? "Uten navn", items: $0.items) }
+                .map {
+                    PlaylistInfo(
+                        id: $0.persistentID,
+                        name: $0.name ?? "Uten navn",
+                        items: $0.items,
+                        isAutomatic: !$0.playlistAttributes.isDisjoint(with: [.smart, .genius])
+                    )
+                }
                 .filter { !$0.items.isEmpty }
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }.value

@@ -1,4 +1,14 @@
+import MediaPlayer
 import SwiftUI
+
+private struct RemovedRow: Identifiable {
+    let track: Track
+    let lists: Memberships.Lists
+    let alsoKept: Bool
+
+    var id: String { track.id }
+    var isElsewhere: Bool { alsoKept || !lists.manual.isEmpty }
+}
 
 struct SummaryView: View {
     @ObservedObject var session: SwipeSession
@@ -7,6 +17,8 @@ struct SummaryView: View {
     @State private var working = false
     @State private var added = 0
     @State private var errorText: String?
+    @State private var memberships: Memberships?
+    @Environment(\.scenePhase) private var scenePhase
 
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -63,31 +75,102 @@ struct SummaryView: View {
                 .disabled(working)
             }
 
-            if !session.removed.isEmpty {
-                Section(session.createdName == nil ? "Fjernes" : "Ikke med i kopien") {
-                    ForEach(session.removed) { track in
-                        HStack(spacing: 12) {
-                            ArtworkView(item: track.item, size: 44)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                            VStack(alignment: .leading) {
-                                Text(track.title).lineLimit(1)
-                                Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer()
-                            if session.createdName == nil {
-                                Button("Behold") { session.restore(track) }
-                                    .buttonStyle(.bordered)
-                                    .disabled(working)
-                            }
-                        }
-                    }
-                }
-            }
+            removedSections
+        }
+        .task { await check() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await check() } }
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: .MPMediaLibraryDidChange)
+                .debounce(for: .seconds(1), scheduler: RunLoop.main)
+        ) { _ in
+            Task { await check() }
         }
         .navigationBarBackButtonHidden(working)
         .onAppear {
             if name.isEmpty { name = "\(session.playlist.name) (ryddet)" }
         }
+    }
+
+    @ViewBuilder
+    private var removedSections: some View {
+        let removed = session.removed
+        if removed.isEmpty {
+            EmptyView()
+        } else if let memberships {
+            let keptKeys = Set(session.kept.flatMap { Memberships.keys($0.item) })
+            let rows = removed.map { track in
+                RemovedRow(
+                    track: track,
+                    lists: memberships.lists(for: track.item),
+                    alsoKept: !keptKeys.isDisjoint(with: Memberships.keys(track.item))
+                )
+            }
+            let onlyHere = rows.filter { !$0.isElsewhere }
+            let elsewhere = rows.filter(\.isElsewhere)
+            if !onlyHere.isEmpty {
+                Section {
+                    ForEach(onlyHere) { row($0) }
+                } header: {
+                    Text("Bare i denne listen (\(onlyHere.count))")
+                } footer: {
+                    Text("Disse ligger ikke i noen av de andre spillelistene dine. Vil du slette dem helt, gjør du det i Musikk.")
+                }
+            }
+            if !elsewhere.isEmpty {
+                Section {
+                    ForEach(elsewhere) { row($0) }
+                } header: {
+                    Text("Også i andre lister (\(elsewhere.count))")
+                } footer: {
+                    Text("Sletter du disse fra biblioteket, kan de forsvinne fra de andre listene også.")
+                }
+            }
+        } else {
+            Section("Fjernes") {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Sjekker de andre spillelistene")
+                }
+            }
+        }
+    }
+
+    private func row(_ row: RemovedRow) -> some View {
+        HStack(spacing: 12) {
+            ArtworkView(item: row.track.item, size: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.track.title).lineLimit(1)
+                Text(row.track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                if row.alsoKept {
+                    Label("Beholdt et annet sted i denne listen", systemImage: "heart.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+                if !row.lists.manual.isEmpty {
+                    Label(row.lists.manual.joined(separator: ", "), systemImage: "music.note.list")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+                if !row.lists.automatic.isEmpty {
+                    Label("Automatisk liste: " + row.lists.automatic.joined(separator: ", "), systemImage: "gearshape")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            if session.createdName == nil {
+                Button("Behold") { session.restore(row.track) }
+                    .buttonStyle(.bordered)
+                    .disabled(working)
+            }
+        }
+    }
+
+    private func check() async {
+        memberships = await Library.memberships(excluding: session.playlist.id)
     }
 
     private func create() async {
