@@ -1,0 +1,7 @@
+Sveip.xcodeproj/
+App/Info.plist
+build/
+Payload/
+*.ipa
+source.json
+.DS_Store

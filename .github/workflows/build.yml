@@ -1,0 +1,120 @@
+name: Bygg IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Velg nyeste Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          echo "Bruker $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Installer XcodeGen
+        run: brew install xcodegen
+
+      - name: Lag Xcode-prosjekt
+        run: xcodegen generate
+
+      - name: Bygg (usignert)
+        run: |
+          xcodebuild \
+            -project Sveip.xcodeproj \
+            -scheme Sveip \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION="1.0.${{ github.run_number }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            build
+
+      - name: Sjekk at appen har det den trenger
+        run: |
+          APP=build/Build/Products/Release-iphoneos/Sveip.app
+          test -f "$APP/Sveip"
+          plutil -p "$APP/Info.plist" | grep -q NSAppleMusicUsageDescription
+
+      - name: Pakk IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Sveip.app Payload/
+          zip -qry Sveip.ipa Payload
+          ls -la Sveip.ipa
+
+      - name: Lag kilde-JSON for FlareStore/AltStore
+        run: |
+          python3 - <<'PY'
+          import json, os, datetime
+          repo = os.environ["GITHUB_REPOSITORY"]
+          ver = "1.0." + os.environ["GITHUB_RUN_NUMBER"]
+          base = f"https://github.com/{repo}/releases/download/v{ver}"
+          raw = f"https://raw.githubusercontent.com/{repo}/main"
+          ver = "1.0." + os.environ["GITHUB_RUN_NUMBER"]
+          size = os.path.getsize("Sveip.ipa")
+          date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          desc = "Sveip gjennom spillelistene dine i Apple Music og lag en ryddet kopi med sangene du beholder."
+          app = {
+            "name": "Sveip",
+            "bundleIdentifier": "no.sveip.app",
+            "developerName": "Leon",
+            "subtitle": "Rydd i spillelistene dine",
+            "localizedDescription": desc,
+            "iconURL": f"{raw}/App/Assets.xcassets/AppIcon.appiconset/icon-1024.png",
+            "tintColor": "#FF2D55",
+            "category": "entertainment",
+            "versions": [{
+              "version": ver,
+              "buildVersion": os.environ["GITHUB_RUN_NUMBER"],
+              "date": date,
+              "localizedDescription": "Bygget fra " + os.environ["GITHUB_SHA"][:7],
+              "downloadURL": f"{base}/Sveip.ipa",
+              "size": size,
+              "minOSVersion": "17.0"
+            }],
+            "version": ver,
+            "versionDate": date,
+            "versionDescription": "Bygget fra " + os.environ["GITHUB_SHA"][:7],
+            "downloadURL": f"{base}/Sveip.ipa",
+            "size": size,
+            "appPermissions": {"entitlements": [], "privacy": {"NSAppleMusicUsageDescription": "Viser spillelistene dine, spiller utdrag og lager ryddede kopier."}}
+          }
+          src = {
+            "name": "Sveip",
+            "identifier": "no.sveip.source",
+            "subtitle": "Leons egne apper",
+            "iconURL": app["iconURL"],
+            "tintColor": "#FF2D55",
+            "apps": [app],
+            "news": []
+          }
+          json.dump(src, open("source.json", "w"), ensure_ascii=False, indent=2)
+          print(open("source.json").read())
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sveip-ipa
+          path: Sveip.ipa
+
+      - name: Publiser utgivelse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="1.0.${GITHUB_RUN_NUMBER}"
+          gh release create "v$VER" Sveip.ipa source.json \
+            --title "Sveip v$VER" \
+            --notes "$(git log -1 --pretty=%s)" \
+            --latest
