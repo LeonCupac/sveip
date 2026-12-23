@@ -10,18 +10,19 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    # Xcode 27.1 eller nyere trengs for å fylle hele den utbrettede skjermen på iPhone Duo.
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
 
-      - name: Velg nyeste Xcode
+      - name: Velg Xcode
         run: |
-          XCODE=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
-          echo "Bruker $XCODE"
-          sudo xcode-select -s "$XCODE"
+          sudo xcode-select -s /Applications/Xcode_27.2.app
           xcodebuild -version
 
       - name: Installer XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
         run: brew install xcodegen
 
       - name: Lag Xcode-prosjekt

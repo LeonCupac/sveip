@@ -58,42 +58,59 @@ struct SwipeView: View {
         }
     }
 
+    /// Høyt vindu: kortet over knappene. Bredt vindu, som en utbrettet iPhone Duo:
+    /// kortet i venstre halvdel og knappene i høyre, så bretten havner mellom dem.
     private var deck: some View {
-        VStack(spacing: 20) {
-            ProgressView(value: Double(session.decidedCount), total: Double(max(session.tracks.count, 1))) {
-                Text("\(session.decidedCount) av \(session.tracks.count)")
-                    .font(.footnote.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
+        GeometryReader { geo in
+            let wide = geo.size.width > geo.size.height
+            let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 20))
+            let cardWidth = wide
+                ? min(geo.size.width / 2 - 32, geo.size.height - TrackCard.textHeight - 24)
+                : min(geo.size.width - 32, geo.size.height - TrackCard.textHeight - 190)
 
-            GeometryReader { geo in
-                let width = min(geo.size.width, geo.size.height - 110, 460)
-                ZStack {
-                    ForEach(Array(session.queue.prefix(2)).reversed()) { track in
-                        let top = track.id == session.current?.id
-                        TrackCard(track: track, width: max(width, 120), offset: top ? offset.width : 0)
-                            .scaleEffect(top ? 1 : 0.95)
-                            .offset(top ? offset : .zero)
-                            .rotationEffect(.degrees(top ? Double(offset.width / 22) : 0))
-                            .allowsHitTesting(top)
-                            .accessibilityHidden(!top)
-                            .gesture(drag(width: geo.size.width))
-                            .accessibilityAction(named: "Behold") { swipe(keep: true, width: geo.size.width) }
-                            .accessibilityAction(named: "Fjern") { swipe(keep: false, width: geo.size.width) }
-                    }
+            layout {
+                cards(cardWidth: min(max(cardWidth, 120), 560), screenWidth: geo.size.width)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .zIndex(1)
+                VStack(spacing: 20) {
+                    progress
+                    controls(width: geo.size.width)
+                    Text("Denne sangen kan ikke spilles av akkurat nå.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .opacity(player.failed ? 1 : 0)
+                        .accessibilityHidden(!player.failed)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .bottom) { controls(width: geo.size.width).offset(y: 84) }
+                .frame(maxWidth: wide ? .infinity : 460)
+                .padding(.horizontal)
             }
-            .padding(.bottom, 92)
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+    }
 
-            if player.failed {
-                Text("Denne sangen kan ikke spilles av akkurat nå.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+    private var progress: some View {
+        ProgressView(value: Double(session.decidedCount), total: Double(max(session.tracks.count, 1))) {
+            Text("\(session.decidedCount) av \(session.tracks.count)")
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func cards(cardWidth: CGFloat, screenWidth: CGFloat) -> some View {
+        ZStack {
+            ForEach(Array(session.queue.prefix(2)).reversed()) { track in
+                let top = track.id == session.current?.id
+                TrackCard(track: track, width: cardWidth, offset: top ? offset.width : 0)
+                    .scaleEffect(top ? 1 : 0.95)
+                    .offset(top ? offset : .zero)
+                    .rotationEffect(.degrees(top ? Double(offset.width / 22) : 0))
+                    .allowsHitTesting(top)
+                    .accessibilityHidden(!top)
+                    .gesture(drag(width: screenWidth))
+                    .accessibilityAction(named: "Behold") { swipe(keep: true, width: screenWidth) }
+                    .accessibilityAction(named: "Fjern") { swipe(keep: false, width: screenWidth) }
             }
         }
-        .padding()
     }
 
     private func controls(width: CGFloat) -> some View {
@@ -166,6 +183,8 @@ struct SwipeView: View {
 }
 
 private struct TrackCard: View {
+    static let textHeight: CGFloat = 110
+
     let track: Track
     let width: CGFloat
     let offset: CGFloat
@@ -179,7 +198,9 @@ private struct TrackCard: View {
                 Text(track.album).font(.subheadline).foregroundStyle(.tertiary).lineLimit(1)
             }
             .padding(16)
+            .frame(height: Self.textHeight)
         }
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .frame(width: width, alignment: .leading)
         .background(Color(.systemBackground))
         .overlay(alignment: .topLeading) { stamp("BEHOLD", .green, -12).opacity(offset / 90) }

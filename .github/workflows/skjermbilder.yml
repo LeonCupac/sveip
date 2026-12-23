@@ -1,0 +1,57 @@
+name: Skjermbilder
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Xcode 27.1 eller nyere trengs for å fylle hele den utbrettede skjermen på iPhone Duo.
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Velg Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+
+      - name: Installer XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: brew install xcodegen
+
+      - name: Lag Xcode-prosjekt
+        run: xcodegen generate
+
+      - name: Bygg for simulator
+        run: |
+          xcodebuild -project Sveip.xcodeproj -scheme Sveip -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | grep -E 'error|warning: |BUILD'
+
+      - name: Ta bilder på iPhone Duo
+        run: |
+          mkdir bilder
+          xcrun simctl help > bilder/simctl.txt 2>&1 || true
+          xcrun simctl help io >> bilder/simctl.txt 2>&1 || true
+          ID=$(xcrun simctl list devices available | grep 'iPhone Duo' | tail -1 | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl bootstatus "$ID" -b
+          xcrun simctl install "$ID" build/Build/Products/Debug-iphonesimulator/Sveip.app
+          xcrun simctl launch "$ID" no.sveip.app -demo
+          sleep 12
+          xcrun simctl io "$ID" enumerate > bilder/skjermer.txt 2>&1 || true
+          xcrun simctl io "$ID" screenshot bilder/standard.png
+          for d in internal external; do
+            xcrun simctl io "$ID" screenshot --display=$d bilder/$d.png || true
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bilder
+          path: bilder
