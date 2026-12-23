@@ -9,7 +9,8 @@ final class PreviewPlayer: ObservableObject {
     private let player = MPMusicPlayerController.applicationQueuePlayer
     private var token = 0
     private var wantsPlayback = false
-    private var hasSeeked = false
+    /// Stedet sangen er på vei til. Vises til spilleren faktisk er der.
+    private var pendingTime: Double?
     private var currentID: String?
     private var observer: NSObjectProtocol?
 
@@ -29,6 +30,7 @@ final class PreviewPlayer: ObservableObject {
     }
 
     var currentTime: Double {
+        if let pendingTime { return pendingTime }
         let time = player.currentPlaybackTime
         return time.isFinite ? max(time, 0) : 0
     }
@@ -39,13 +41,10 @@ final class PreviewPlayer: ObservableObject {
         start(track, at: duration > 0 ? min(offset, duration * 0.4) : offset)
     }
 
+    /// Starter sangen på nytt fra valgt sted, på samme måte som når kortet kommer opp.
     func seek(_ track: Track, to time: Double) {
-        if currentID == track.id, player.playbackState == .playing || player.playbackState == .paused {
-            hasSeeked = true
-            player.currentPlaybackTime = time
-        } else {
-            start(track, at: time)
-        }
+        player.stop()
+        start(track, at: time)
     }
 
     private func start(_ track: Track, at start: Double) {
@@ -54,7 +53,7 @@ final class PreviewPlayer: ObservableObject {
         currentID = track.id
         failed = false
         wantsPlayback = true
-        hasSeeked = false
+        pendingTime = start
 
         let descriptor = MPMusicPlayerMediaItemQueueDescriptor(
             itemCollection: MPMediaItemCollection(items: [track.item])
@@ -68,13 +67,16 @@ final class PreviewPlayer: ObservableObject {
             Task { @MainActor in
                 guard let self, self.token == mine else { return }
                 if error != nil {
+                    self.pendingTime = nil
                     self.failed = true
                     self.isPlaying = false
                     return
                 }
-                guard self.wantsPlayback else { return }
-                self.player.play()
-                await self.ensureStart(start, token: mine)
+                if self.wantsPlayback {
+                    self.player.play()
+                    await self.ensureStart(start, token: mine)
+                }
+                if self.token == mine { self.pendingTime = nil }
             }
         }
     }
@@ -83,9 +85,9 @@ final class PreviewPlayer: ObservableObject {
     private func ensureStart(_ start: Double, token mine: Int) async {
         for _ in 0..<12 {
             try? await Task.sleep(for: .milliseconds(250))
-            guard token == mine, wantsPlayback, !hasSeeked else { return }
+            guard token == mine, wantsPlayback else { return }
             guard player.playbackState == .playing else { continue }
-            if player.currentPlaybackTime < start - 2 {
+            if abs(player.currentPlaybackTime - start) > 3 {
                 player.currentPlaybackTime = start
             }
             return
@@ -112,6 +114,7 @@ final class PreviewPlayer: ObservableObject {
         token += 1
         wantsPlayback = false
         currentID = nil
+        pendingTime = nil
         player.stop()
     }
 

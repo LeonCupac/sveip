@@ -188,47 +188,70 @@ struct SwipeView: View {
 private struct SeekBar: View {
     let track: Track
     @ObservedObject var player: PreviewPlayer
-    @State private var target: Double?
+    /// Nullstilles av systemet når fingeren slippes, også hvis bevegelsen blir avbrutt.
+    @GestureState private var dragTime: Double?
 
     private var duration: Double { track.item.playbackDuration }
 
     var body: some View {
         if duration > 0 {
-            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-                let time = min(target ?? player.currentTime, duration)
-                VStack(spacing: 2) {
-                    Slider(
-                        value: Binding(get: { time }, set: { target = $0 }),
-                        in: 0...duration
-                    ) { editing in
-                        if !editing, let chosen = target {
-                            // Litt margin, så sangen ikke hopper rett til slutten.
-                            player.seek(track, to: min(chosen, max(duration - 1, 0)))
-                            release(chosen)
-                        }
-                    }
-                    .accessibilityLabel("Spol i sangen")
-                    .accessibilityValue(Self.format(time))
-                    HStack {
-                        Text(Self.format(time))
-                        Spacer()
-                        Text(Self.format(duration))
-                    }
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
+            GeometryReader { geo in
+                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                    bar(time: min(dragTime ?? player.currentTime, duration), width: geo.size.width)
                 }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($dragTime) { value, time, _ in
+                            time = position(value.location.x, width: geo.size.width)
+                        }
+                        .onEnded { value in
+                            player.seek(track, to: position(value.location.x, width: geo.size.width))
+                        }
+                )
             }
+            .frame(height: 50)
             .disabled(player.failed)
+            .accessibilityElement()
+            .accessibilityLabel("Spol i sangen")
+            .accessibilityValue(Self.format(player.currentTime))
+            .accessibilityAdjustableAction { direction in
+                let step: Double = direction == .increment ? 15 : -15
+                player.seek(track, to: clamp(player.currentTime + step))
+            }
         }
     }
 
-    /// Holder på valgt sted et øyeblikk, så spaken ikke hopper tilbake før spilleren har spolt.
-    private func release(_ chosen: Double) {
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(600))
-            if target == chosen { target = nil }
+    private func bar(time: Double, width: CGFloat) -> some View {
+        let filled = width * time / duration
+        let thumb: CGFloat = dragTime == nil ? 16 : 24
+        return VStack(spacing: 2) {
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color(.systemFill)).frame(height: 6)
+                Capsule().fill(.tint).frame(width: filled, height: 6)
+                Circle()
+                    .fill(.tint)
+                    .frame(width: thumb, height: thumb)
+                    .offset(x: min(max(filled - thumb / 2, 0), width - thumb))
+            }
+            .frame(height: 28)
+            HStack {
+                Text(Self.format(time))
+                Spacer()
+                Text(Self.format(duration))
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
         }
+    }
+
+    private func position(_ x: CGFloat, width: CGFloat) -> Double {
+        clamp(Double(x / max(width, 1)) * duration)
+    }
+
+    /// Litt margin på slutten, så sangen ikke er over i det du slipper.
+    private func clamp(_ time: Double) -> Double {
+        min(max(time, 0), max(duration - 2, 0))
     }
 
     private static func format(_ seconds: Double) -> String {
